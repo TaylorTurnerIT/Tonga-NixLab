@@ -75,11 +75,11 @@ in pkgs.testers.runNixOSTest {
     instances = ["main", "pr1", "pr2", "pr3"]
     for instance in instances:
         runner.succeed(f"systemctl start mudcrab-probe@{instance}.service")
-        runner.succeed(f"systemd-run --wait --pipe --quiet -p User=mudcrab-{instance} -p NetworkNamespacePath=/run/netns/mc-{instance} -p Environment=XDG_RUNTIME_DIR=/run/mudcrab-{instance} ${pkgs.podman}/bin/podman --cgroup-manager=cgroupfs load -i ${image}")
+        runner.succeed(f"systemd-run --wait --pipe --quiet -p User=mudcrab-{instance} -p NetworkNamespacePath=/run/netns/mc-{instance} -p Environment=XDG_RUNTIME_DIR=/run/mudcrab-{instance} -p Environment=PATH=/run/wrappers/bin:/run/current-system/sw/bin ${pkgs.podman}/bin/podman --cgroup-manager=cgroupfs load -i ${image}")
     def exercise():
       for instance in instances:
         for network in ["host", "slirp4netns", "pasta"]:
-            prefix = f"systemd-run --wait --pipe --quiet -p User=mudcrab-{instance} -p NetworkNamespacePath=/run/netns/mc-{instance} -p Environment=XDG_RUNTIME_DIR=/run/mudcrab-{instance} ${pkgs.podman}/bin/podman --cgroup-manager=cgroupfs run --rm --network={network} mudcrab-probe:test"
+            prefix = f"systemd-run --wait --pipe --quiet -p User=mudcrab-{instance} -p NetworkNamespacePath=/run/netns/mc-{instance} -p Environment=XDG_RUNTIME_DIR=/run/mudcrab-{instance} -p Environment=PATH=/run/wrappers/bin:/run/current-system/sw/bin ${pkgs.podman}/bin/podman --cgroup-manager=cgroupfs run --rm --network={network} mudcrab-probe:test"
             runner.succeed(f"{prefix} /bin/curl --connect-timeout 3 --fail http://192.0.2.2/")
             runner.succeed(f"{prefix} /bin/busybox nslookup probe.example 192.0.2.2")
             runner.succeed(f"{prefix} /bin/sh -c 'test ! -r /run/mudcrab-test-key && test -z \"$(ip -6 -o addr show scope global)\"'")
