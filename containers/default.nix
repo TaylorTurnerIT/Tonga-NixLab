@@ -13,6 +13,7 @@
     ./observability.nix
     ./gitea.nix
     ./act_runner.nix
+    ./mudcrab_runner.nix
     ./pterodactyl/default.nix
     ./media.nix
     ./audiobookshelf.nix
