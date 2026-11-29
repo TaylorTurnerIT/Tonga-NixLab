@@ -105,13 +105,34 @@ case "$action" in
       $0 !~ / -j MC[1-4]$/ { exit 1 }
       END { if (!found) exit 1 }
     '
+    for prior in $(iptables -w -t raw -S PREROUTING | awk -v target="$chain" -v iface="$host_if" '
+      NR == 1 { next }
+      $0 ~ ("-i " iface " -j " target "$") { exit }
+      { print $NF }
+    '); do
+      iptables -w -t raw -S "$prior" | awk 'NR > 1 && $0 !~ / -j DROP$/ { exit 1 }'
+    done
     ip6tables -w -t raw -C PREROUTING -i "$host_if" -j DROP
+    ip6tables -w -t raw -S PREROUTING | awk -v iface="$host_if" '
+      NR == 1 { next }
+      $0 ~ ("-i " iface " -j DROP$") { found=1; exit }
+      $0 !~ / -j DROP$/ { exit 1 }
+      END { if (!found) exit 1 }
+    '
     iptables -w -C FORWARD -i "$host_if" -o "$uplink" -j ACCEPT
     iptables -w -C FORWARD -o "$host_if" -i "$uplink" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
     iptables -w -t nat -C POSTROUTING -s "$subnet.0/30" -o "$uplink" -j MASQUERADE
     for version in iptables ip6tables; do
       "$version" -w -C OUTPUT -m owner --uid-owner "$uid" ! -o lo -j DROP
       "$version" -w -C OUTPUT -m owner --uid-owner "$subid-$subid_end" ! -o lo -j DROP
+      for owner in "$uid" "$subid-$subid_end"; do
+        "$version" -w -S OUTPUT | awk -v owner="$owner" '
+          NR == 1 { next }
+          index($0, "--uid-owner " owner " ") && / -j DROP$/ { found=1; exit }
+          $0 !~ / -j DROP$/ { exit 1 }
+          END { if (!found) exit 1 }
+        '
+      done
     done
     ;;
   stop)
