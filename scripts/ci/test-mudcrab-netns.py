@@ -20,7 +20,7 @@ class SetupTests(unittest.TestCase):
                 (root / name).symlink_to(stub)
             trace = root / "trace"
             env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "TRACE": str(trace), "FAIL_ON": failure}
-            result = subprocess.run(["bash", str(SCRIPT), "start", "main", "1", "eth0", "203.0.113.1/32"], env=env, capture_output=True)
+            result = subprocess.run(["bash", str(SCRIPT), "start", "main", "1", "eth0", "4100", "400000", "203.0.113.1/32"], env=env, capture_output=True)
             return result.returncode, trace.read_text().splitlines()
 
     def test_route_added_only_after_filters(self):

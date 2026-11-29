@@ -15,6 +15,7 @@ in {
     touch "$out"
   '';
 } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+  mudcrab-network = import ./mudcrab-network-test.nix { inherit pkgs; inherit (pkgs) lib; };
   caddy-homelab = pkgs.runCommand "homelab-caddy-check" {
     nativeBuildInputs = [ homelab.services.caddy.package pkgs.openssl ];
   } ''
