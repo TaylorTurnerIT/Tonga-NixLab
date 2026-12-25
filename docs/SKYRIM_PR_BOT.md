@@ -6,12 +6,12 @@ This runbook stages the silent `skyrim-research` PR bot container on `homelab`. 
 
 The container runs outbound-only with no inbound ports. It has no Caddy route, no DNS record, and no Podman or Docker socket mount.
 
-The repository ships two aligned activation definitions that use the pinned local image `localhost/skyrim-pr-bot:2026.12.25` with `--memory=16g`, `--cpus=6`, `--stop-timeout=30`, `--security-opt=no-new-privileges:true`, `--cap-drop=ALL`, `Restart=always`, and `RestartSec=30`:
+The repository ships two aligned activation definitions that use the pinned local image `localhost/skyrim-pr-bot:2026.12.25` with `--memory=16g`, `--cpus=6`, `--stop-timeout=30`, `--init`, `--security-opt=no-new-privileges:true`, `--cap-drop=ALL`, `Restart=always`, and `RestartSec=30`:
 
 - `containers/skyrim-pr-bot.nix`: declarative NixOS module imported by `containers/default.nix`. The module sets `services.skyrimPrBot.enable = false` by default and wraps all configuration in `lib.mkIf cfg.enable`.
 - `containers/skyrim-pr-bot/skyrim-pr-bot.container`: reference Podman Quadlet unit for activation without a NixOS switch.
 
-Both definitions mount `/var/lib/skyrim-pr-bot/inputs` and `/var/lib/skyrim-pr-bot/toolchains` read-only (`:ro`), and mount the GitHub token file read-only from outside `/var/lib/skyrim-pr-bot` (`/run/secrets/skyrim_pr_bot_gh_token` for NixOS SOPS or `/etc/skyrim-pr-bot/gh-token` for Quadlet). `--stop-timeout=30` overrides the host Podman default `stop_timeout = 0` so `pr_bot.py` can handle `SIGTERM` cleanup cleanly.
+Both definitions mount `/var/lib/skyrim-pr-bot/inputs` and `/var/lib/skyrim-pr-bot/toolchains` read-only (`:ro`), and mount the GitHub token file read-only from outside `/var/lib/skyrim-pr-bot` (`/run/secrets/skyrim_pr_bot_gh_token` for NixOS SOPS or `/etc/skyrim-pr-bot/gh-token` for Quadlet). `--stop-timeout=30` overrides the host Podman default `stop_timeout = 0` so `pr_bot.py` can handle `SIGTERM` cleanup cleanly. `--init` runs Podman's init reaper (`catatonit`) as PID 1 so `[gh] <defunct>` zombie processes are reaped between hourly container restarts.
 
 `localhost/**` is excluded from remote registry lookups in `renovate.json`. The `Containerfile` pins the base Ubuntu 24.04 image by SHA-256 digest and verifies all downloaded binary archives by SHA-256 or SHA-512 checksum.
 
@@ -77,6 +77,20 @@ Verify checksums on `homelab` against the private manifest delivered outside thi
 sha256sum -c <private-input-manifest.sha256>
 ```
 
+After checksum verification passes, update `<STATE NAME="OWNER" TYPE="string" VALUE="..." />` in `/var/lib/skyrim-pr-bot/ghidra-project/Skyrim.rep/project.prp` to `VALUE="root"` and keep mode `0640`. Otherwise, `analyzeHeadless` fails with `ghidra.util.NotOwnerException` because the container runs as `root`.
+
+When transferring the MSVC toolchains from case-insensitive macOS APFS to case-sensitive Linux `ext4`, `msvc-wine/install.sh` skips case-only symlinks. Create the 5 required symlinks in each staged toolchain directory (`/var/lib/skyrim-pr-bot/toolchains/msvc-*`) so `msvcenv.sh`'s lowercase paths resolve under `unit_build.prepare_host` instead of failing with `toolchain-mismatch`:
+
+```bash
+for tc in /var/lib/skyrim-pr-bot/toolchains/msvc-*; do
+  ln -sfn VC "$tc/vc"
+  ln -sfn Tools "$tc/VC/tools"
+  ln -sfn MSVC "$tc/VC/Tools/msvc"
+  ln -sfn Include "$tc/Windows Kits/10/include"
+  ln -sfn Lib "$tc/Windows Kits/10/lib"
+done
+```
+
 > **WARNING:** Never copy `.local/pr-bot/bot-status.json` from a MacBook or another host. Start `homelab` with fresh PR bot state so active locks, revisions, and status records stay isolated.
 
 ## Non-Secret Configuration Settings
@@ -128,7 +142,7 @@ podman run --rm -i \
 
 ### Gate 2: Linux Wine Compile Smoke Test
 
-Inside the container with `/var/lib/skyrim-pr-bot` mounted (including `:ro` `inputs` and `toolchains`, `--security-opt=no-new-privileges:true`, and `--cap-drop=ALL`), run the MSVC `cl` and `link` banner checks under Linux Wine and compile one translation unit with the staged toolchains. Confirm exit code `0` and expected object output before moving to Gate 3.
+Inside the container with `/var/lib/skyrim-pr-bot` mounted (including `:ro` `inputs` and `toolchains`, `--security-opt=no-new-privileges:true`, and `--cap-drop=ALL`), run the MSVC `cl` and `link` banner checks under Linux Wine, compile one translation unit with the staged toolchains, and verify all three toolchains through `unit_build.prepare_host(..., use_cache=False)` (not only `sha256sum -c` on `VC/Tools/MSVC/...`) so case-sensitive `msvcenv.sh` paths resolve without `toolchain-mismatch`. Confirm exit code `0` and expected object output before moving to Gate 3.
 
 ### Gate 3: Service Check and Disk Guard Check
 
@@ -153,6 +167,20 @@ podman run --rm \
   localhost/skyrim-pr-bot:2026.12.25 \
   python3.13 /usr/local/libexec/skyrim-pr-bot/low_disk_guard.py \
   /var/lib/skyrim-pr-bot 150 --dry-run
+```
+
+Then run a hardened `-readOnly` `analyzeHeadless` smoke test to confirm Ghidra opens `/var/lib/skyrim-pr-bot/ghidra-project` (`Skyrim` / `SkyrimSE.exe`) under `--security-opt=no-new-privileges:true --cap-drop=ALL` without `NotOwnerException`:
+
+```bash
+podman run --rm \
+  --security-opt=no-new-privileges:true \
+  --cap-drop=ALL \
+  -v /var/lib/skyrim-pr-bot:/var/lib/skyrim-pr-bot:rw \
+  -e HOME=/var/lib/skyrim-pr-bot/home \
+  localhost/skyrim-pr-bot:2026.12.25 \
+  /opt/ghidra/support/analyzeHeadless \
+  /var/lib/skyrim-pr-bot/ghidra-project Skyrim \
+  -process SkyrimSE.exe -readOnly -noanalysis
 ```
 
 ## Activation Paths
