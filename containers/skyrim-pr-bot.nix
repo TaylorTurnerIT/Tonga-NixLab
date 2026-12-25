@@ -60,6 +60,7 @@ in
         "--memory=16g"
         "--cpus=6"
         "--stop-timeout=30"
+        "--init"
         "--security-opt=no-new-privileges:true"
         "--cap-drop=ALL"
       ];

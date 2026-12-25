@@ -6,12 +6,12 @@ This runbook stages the silent `skyrim-research` PR bot container on `homelab`. 
 
 The container runs outbound-only with no inbound ports. It has no Caddy route, no DNS record, and no Podman or Docker socket mount.
 
-The repository ships two aligned activation definitions that use the pinned local image `localhost/skyrim-pr-bot:2026.12.25` with `--memory=16g`, `--cpus=6`, `--stop-timeout=30`, `--security-opt=no-new-privileges:true`, `--cap-drop=ALL`, `Restart=always`, and `RestartSec=30`:
+The repository ships two aligned activation definitions that use the pinned local image `localhost/skyrim-pr-bot:2026.12.25` with `--memory=16g`, `--cpus=6`, `--stop-timeout=30`, `--init`, `--security-opt=no-new-privileges:true`, `--cap-drop=ALL`, `Restart=always`, and `RestartSec=30`:
 
 - `containers/skyrim-pr-bot.nix`: declarative NixOS module imported by `containers/default.nix`. The module sets `services.skyrimPrBot.enable = false` by default and wraps all configuration in `lib.mkIf cfg.enable`.
 - `containers/skyrim-pr-bot/skyrim-pr-bot.container`: reference Podman Quadlet unit for activation without a NixOS switch.
 
-Both definitions mount `/var/lib/skyrim-pr-bot/inputs` and `/var/lib/skyrim-pr-bot/toolchains` read-only (`:ro`), and mount the GitHub token file read-only from outside `/var/lib/skyrim-pr-bot` (`/run/secrets/skyrim_pr_bot_gh_token` for NixOS SOPS or `/etc/skyrim-pr-bot/gh-token` for Quadlet). `--stop-timeout=30` overrides the host Podman default `stop_timeout = 0` so `pr_bot.py` can handle `SIGTERM` cleanup cleanly.
+Both definitions mount `/var/lib/skyrim-pr-bot/inputs` and `/var/lib/skyrim-pr-bot/toolchains` read-only (`:ro`), and mount the GitHub token file read-only from outside `/var/lib/skyrim-pr-bot` (`/run/secrets/skyrim_pr_bot_gh_token` for NixOS SOPS or `/etc/skyrim-pr-bot/gh-token` for Quadlet). `--stop-timeout=30` overrides the host Podman default `stop_timeout = 0` so `pr_bot.py` can handle `SIGTERM` cleanup cleanly. `--init` runs Podman's init reaper (`catatonit`) as PID 1 so `[gh] <defunct>` zombie processes are reaped between hourly container restarts.
 
 `localhost/**` is excluded from remote registry lookups in `renovate.json`. The `Containerfile` pins the base Ubuntu 24.04 image by SHA-256 digest and verifies all downloaded binary archives by SHA-256 or SHA-512 checksum.
 
@@ -70,6 +70,8 @@ Transfer approximately 6.2 GiB of private inputs from `<local-handoff-dir>` over
 4. Analyzed Ghidra project (`<local-handoff-dir>/ghidra-project/` -> `/var/lib/skyrim-pr-bot/ghidra-project/`).
 5. Three pinned MSVC toolchains (`<local-handoff-dir>/toolchains/` -> `/var/lib/skyrim-pr-bot/toolchains/`). Verify them against `tools/verifier/pinned.sha256` and `tools/verifier/pinned/*.sha256` in the repository checkout.
 6. Optional `.local/sources/` seed directory into `/var/lib/skyrim-pr-bot/checkout/.local/sources/`.
+
+After `rsync`ing the MacBook Ghidra project to `/var/lib/skyrim-pr-bot/ghidra-project/`, update `<STATE NAME="OWNER" TYPE="string" VALUE="..." />` in `/var/lib/skyrim-pr-bot/ghidra-project/Skyrim.rep/project.prp` to `VALUE="root"` and keep mode `0640`. Otherwise, `analyzeHeadless` fails with `ghidra.util.NotOwnerException` because the container runs as `root`.
 
 Verify checksums on `homelab` against the private manifest delivered outside this repository:
 
@@ -153,6 +155,20 @@ podman run --rm \
   localhost/skyrim-pr-bot:2026.12.25 \
   python3.13 /usr/local/libexec/skyrim-pr-bot/low_disk_guard.py \
   /var/lib/skyrim-pr-bot 150 --dry-run
+```
+
+Then run a hardened `-readOnly` `analyzeHeadless` smoke test to confirm Ghidra opens `/var/lib/skyrim-pr-bot/ghidra-project` (`Skyrim` / `SkyrimSE.exe`) under `--security-opt=no-new-privileges:true --cap-drop=ALL` without `NotOwnerException`:
+
+```bash
+podman run --rm \
+  --security-opt=no-new-privileges:true \
+  --cap-drop=ALL \
+  -v /var/lib/skyrim-pr-bot:/var/lib/skyrim-pr-bot:rw \
+  -e HOME=/var/lib/skyrim-pr-bot/home \
+  localhost/skyrim-pr-bot:2026.12.25 \
+  /opt/ghidra/support/analyzeHeadless \
+  /var/lib/skyrim-pr-bot/ghidra-project Skyrim \
+  -process SkyrimSE.exe -readOnly -noanalysis
 ```
 
 ## Activation Paths

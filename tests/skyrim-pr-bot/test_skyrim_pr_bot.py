@@ -753,10 +753,11 @@ class StaticContractTests(unittest.TestCase):
         self.assertIn('"--memory=16g"', nix_text)
         self.assertIn('"--cpus=6"', nix_text)
         self.assertIn('"--stop-timeout=30"', nix_text)
+        self.assertIn('"--init"', nix_text)
         self.assertIn('"--security-opt=no-new-privileges:true"', nix_text)
         self.assertIn('"--cap-drop=ALL"', nix_text)
         self.assertIn(
-            "PodmanArgs=--memory=16g --cpus=6 --stop-timeout=30 --security-opt=no-new-privileges:true --cap-drop=ALL",
+            "PodmanArgs=--memory=16g --cpus=6 --stop-timeout=30 --init --security-opt=no-new-privileges:true --cap-drop=ALL",
             quadlet_text,
         )
 
@@ -785,6 +786,11 @@ class StaticContractTests(unittest.TestCase):
         self.assertIn("unverified", text.lower())
         self.assertIn("localhost/skyrim-pr-bot:2026.12.25", text)
         self.assertIn("/var/lib/skyrim-pr-bot/ghidra-project", text)
+        self.assertIn("--init", text)
+        self.assertIn("project.prp", text)
+        self.assertIn("OWNER", text)
+        self.assertIn("-readOnly", text)
+        self.assertIn("analyzeHeadless", text)
         self.assertIn('SR_REVIEW_BACKEND = "agy"', text)
         self.assertIn("/etc/skyrim-pr-bot/gh-token", text)
         self.assertNotIn("/var/lib/skyrim-pr-bot/secrets", text)

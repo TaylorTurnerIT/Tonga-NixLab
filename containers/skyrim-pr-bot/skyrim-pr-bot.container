@@ -6,7 +6,7 @@ Wants=network-online.target
 [Container]
 ContainerName=skyrim-pr-bot
 Image=localhost/skyrim-pr-bot:2026.12.25
-PodmanArgs=--memory=16g --cpus=6 --stop-timeout=30 --security-opt=no-new-privileges:true --cap-drop=ALL
+PodmanArgs=--memory=16g --cpus=6 --stop-timeout=30 --init --security-opt=no-new-privileges:true --cap-drop=ALL
 Volume=/var/lib/skyrim-pr-bot:/var/lib/skyrim-pr-bot:rw
 Volume=/var/lib/skyrim-pr-bot/inputs:/var/lib/skyrim-pr-bot/inputs:ro
 Volume=/var/lib/skyrim-pr-bot/toolchains:/var/lib/skyrim-pr-bot/toolchains:ro
