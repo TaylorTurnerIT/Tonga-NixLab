@@ -791,6 +791,8 @@ class StaticContractTests(unittest.TestCase):
         self.assertIn("OWNER", text)
         self.assertIn("-readOnly", text)
         self.assertIn("analyzeHeadless", text)
+        self.assertIn("Windows Kits/10/include", text)
+        self.assertIn("unit_build.prepare_host", text)
         self.assertIn('SR_REVIEW_BACKEND = "agy"', text)
         self.assertIn("/etc/skyrim-pr-bot/gh-token", text)
         self.assertNotIn("/var/lib/skyrim-pr-bot/secrets", text)

@@ -79,6 +79,18 @@ sha256sum -c <private-input-manifest.sha256>
 
 After checksum verification passes, update `<STATE NAME="OWNER" TYPE="string" VALUE="..." />` in `/var/lib/skyrim-pr-bot/ghidra-project/Skyrim.rep/project.prp` to `VALUE="root"` and keep mode `0640`. Otherwise, `analyzeHeadless` fails with `ghidra.util.NotOwnerException` because the container runs as `root`.
 
+When transferring the MSVC toolchains from case-insensitive macOS APFS to case-sensitive Linux `ext4`, `msvc-wine/install.sh` skips case-only symlinks. Create the 5 required symlinks in each staged toolchain directory (`/var/lib/skyrim-pr-bot/toolchains/msvc-*`) so `msvcenv.sh`'s lowercase paths resolve under `unit_build.prepare_host` instead of failing with `toolchain-mismatch`:
+
+```bash
+for tc in /var/lib/skyrim-pr-bot/toolchains/msvc-*; do
+  ln -sfn VC "$tc/vc"
+  ln -sfn Tools "$tc/VC/tools"
+  ln -sfn MSVC "$tc/VC/Tools/msvc"
+  ln -sfn Include "$tc/Windows Kits/10/include"
+  ln -sfn Lib "$tc/Windows Kits/10/lib"
+done
+```
+
 > **WARNING:** Never copy `.local/pr-bot/bot-status.json` from a MacBook or another host. Start `homelab` with fresh PR bot state so active locks, revisions, and status records stay isolated.
 
 ## Non-Secret Configuration Settings
@@ -130,7 +142,7 @@ podman run --rm -i \
 
 ### Gate 2: Linux Wine Compile Smoke Test
 
-Inside the container with `/var/lib/skyrim-pr-bot` mounted (including `:ro` `inputs` and `toolchains`, `--security-opt=no-new-privileges:true`, and `--cap-drop=ALL`), run the MSVC `cl` and `link` banner checks under Linux Wine and compile one translation unit with the staged toolchains. Confirm exit code `0` and expected object output before moving to Gate 3.
+Inside the container with `/var/lib/skyrim-pr-bot` mounted (including `:ro` `inputs` and `toolchains`, `--security-opt=no-new-privileges:true`, and `--cap-drop=ALL`), run the MSVC `cl` and `link` banner checks under Linux Wine, compile one translation unit with the staged toolchains, and verify all three toolchains through `unit_build.prepare_host(..., use_cache=False)` (not only `sha256sum -c` on `VC/Tools/MSVC/...`) so case-sensitive `msvcenv.sh` paths resolve without `toolchain-mismatch`. Confirm exit code `0` and expected object output before moving to Gate 3.
 
 ### Gate 3: Service Check and Disk Guard Check
 
