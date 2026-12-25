@@ -51,7 +51,6 @@ in
       "d ${cfg.stateDir}/toolchains 0700 root root - -"
       "d ${cfg.stateDir}/verifier-work 0700 root root - -"
       "d ${cfg.stateDir}/wineprefix 0700 root root - -"
-      "d ${cfg.stateDir}/secrets 0700 root root - -"
     ];
 
     virtualisation.oci-containers.containers.skyrim-pr-bot = {
@@ -60,9 +59,14 @@ in
       extraOptions = [
         "--memory=16g"
         "--cpus=6"
+        "--stop-timeout=30"
+        "--security-opt=no-new-privileges:true"
+        "--cap-drop=ALL"
       ];
       volumes = [
         "${cfg.stateDir}:/var/lib/skyrim-pr-bot"
+        "${cfg.stateDir}/inputs:/var/lib/skyrim-pr-bot/inputs:ro"
+        "${cfg.stateDir}/toolchains:/var/lib/skyrim-pr-bot/toolchains:ro"
         "${config.sops.secrets.${cfg.ghTokenSecretName}.path}:/run/secrets/skyrim-pr-bot-gh-token:ro"
       ];
       environment = {
@@ -71,6 +75,7 @@ in
         SKYRIM_PR_BOT_STATE_ROOT = "/var/lib/skyrim-pr-bot";
         SKYRIM_PR_BOT_CONFIG = "/var/lib/skyrim-pr-bot/config/service.toml";
         SKYRIM_PR_BOT_GH_TOKEN_FILE = "/run/secrets/skyrim-pr-bot-gh-token";
+        SR_REVIEW_BACKEND = "agy";
         WINEDEBUG = "-all";
         WINEDLLOVERRIDES = "mscoree,mshtml=";
       };

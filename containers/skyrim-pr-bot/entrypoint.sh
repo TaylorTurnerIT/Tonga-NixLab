@@ -19,8 +19,8 @@ chmod 0700 "$HOME" "$GH_CONFIG_DIR"
 unset GH_TOKEN GITHUB_TOKEN
 
 if [ -e "$SKYRIM_PR_BOT_GH_TOKEN_FILE" ] || [ -L "$SKYRIM_PR_BOT_GH_TOKEN_FILE" ]; then
-    if [ ! -r "$SKYRIM_PR_BOT_GH_TOKEN_FILE" ] || [ ! -s "$SKYRIM_PR_BOT_GH_TOKEN_FILE" ]; then
-        echo "skyrim-pr-bot: GitHub token file is unreadable or empty: $SKYRIM_PR_BOT_GH_TOKEN_FILE" >&2
+    if [ ! -f "$SKYRIM_PR_BOT_GH_TOKEN_FILE" ] || [ ! -r "$SKYRIM_PR_BOT_GH_TOKEN_FILE" ] || [ ! -s "$SKYRIM_PR_BOT_GH_TOKEN_FILE" ]; then
+        echo "skyrim-pr-bot: GitHub token file is missing, non-regular, unreadable, or empty: $SKYRIM_PR_BOT_GH_TOKEN_FILE" >&2
         exit 1
     fi
     if ! gh auth login --hostname "$SKYRIM_PR_BOT_GH_HOST" --with-token < "$SKYRIM_PR_BOT_GH_TOKEN_FILE" >/dev/null; then

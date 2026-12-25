@@ -6,10 +6,12 @@ This runbook stages the silent `skyrim-research` PR bot container on `homelab`. 
 
 The container runs outbound-only with no inbound ports. It has no Caddy route, no DNS record, and no Podman or Docker socket mount.
 
-The repository ships two aligned activation definitions that use the pinned local image `localhost/skyrim-pr-bot:2026.12.25` with `--memory=16g`, `--cpus=6`, `Restart=always`, and `RestartSec=30`:
+The repository ships two aligned activation definitions that use the pinned local image `localhost/skyrim-pr-bot:2026.12.25` with `--memory=16g`, `--cpus=6`, `--stop-timeout=30`, `--security-opt=no-new-privileges:true`, `--cap-drop=ALL`, `Restart=always`, and `RestartSec=30`:
 
 - `containers/skyrim-pr-bot.nix`: declarative NixOS module imported by `containers/default.nix`. The module sets `services.skyrimPrBot.enable = false` by default and wraps all configuration in `lib.mkIf cfg.enable`.
 - `containers/skyrim-pr-bot/skyrim-pr-bot.container`: reference Podman Quadlet unit for activation without a NixOS switch.
+
+Both definitions mount `/var/lib/skyrim-pr-bot/inputs` and `/var/lib/skyrim-pr-bot/toolchains` read-only (`:ro`), and mount the GitHub token file read-only from outside `/var/lib/skyrim-pr-bot` (`/run/secrets/skyrim_pr_bot_gh_token` for NixOS SOPS or `/etc/skyrim-pr-bot/gh-token` for Quadlet). `--stop-timeout=30` overrides the host Podman default `stop_timeout = 0` so `pr_bot.py` can handle `SIGTERM` cleanup cleanly.
 
 `localhost/**` is excluded from remote registry lookups in `renovate.json`. The `Containerfile` pins the base Ubuntu 24.04 image by SHA-256 digest and verifies all downloaded binary archives by SHA-256 or SHA-512 checksum.
 
@@ -31,16 +33,17 @@ Create the runtime directory tree separately from `/srv/retired-data/`. Set dire
 /var/lib/skyrim-pr-bot/
 ├── bot-source/       # Separate supervisor/code tree updated by auto_deploy
 ├── checkout/         # Repository checkout and .local/pr-bot runtime state
-├── config/           # Non-repo service.toml configuration
+├── config/           # Non-repo service.toml and service-runners.json (rw for approved-revision)
 ├── gh-config/        # Seeded gh CLI configuration (hosts.yml mode 0600)
 ├── ghidra-project/   # Analyzed Ghidra project (explicit non-dot path)
 ├── home/             # Container HOME override (never /root)
-├── inputs/           # Private read-only binary and table inputs
-├── secrets/          # Host-only secret files (gh-token mode 0600 for Quadlet)
-├── toolchains/       # Pinned MSVC toolchains for Wine compilation
+├── inputs/           # Private binary and table inputs (mounted :ro in container)
+├── toolchains/       # Pinned MSVC toolchains for Wine compilation (mounted :ro in container)
 ├── verifier-work/    # Verifier scratch directory
 └── wineprefix/       # Persistent Wine prefix
 ```
+
+For Quadlet-only deployments, store the host-only GitHub token outside `/var/lib/skyrim-pr-bot` at `/etc/skyrim-pr-bot/gh-token` (`0700` directory, `0600` file, `root:root`) so the container can read it only through the read-only secret mount.
 
 Keep `ghidra-project` at `/var/lib/skyrim-pr-bot/ghidra-project` because Ghidra rejects project paths that contain any dot-prefixed directory segment (such as `.local`).
 
@@ -59,7 +62,7 @@ The build installs Python 3.13.18, GitHub CLI `gh` v2.108.0, Eclipse Temurin Ope
 
 ## Private Input Transfer and Verification
 
-Transfer approximately 6.2 GiB of private inputs from `<local-handoff-dir>` over SSH with `rsync`, then verify every file on `homelab` with `sha256sum -c`:
+Transfer approximately 6.2 GiB of private inputs from `<local-handoff-dir>` over SSH with `rsync` (pass `--chown=root:root` or run `chown -R root:root /var/lib/skyrim-pr-bot` afterward so `git` inside the UID 0 container does not fail with `dubious ownership`), then verify every file on `homelab` with `sha256sum -c`:
 
 1. Target executable (`<local-handoff-dir>/inputs/` -> `/var/lib/skyrim-pr-bot/inputs/`).
 2. Full function table (`<local-handoff-dir>/inputs/` -> `/var/lib/skyrim-pr-bot/inputs/`).
@@ -81,6 +84,7 @@ sha256sum -c <private-input-manifest.sha256>
 Stage the non-secret host configuration files with mode `0600` (`service.toml` and `service-runners.json` under `/var/lib/skyrim-pr-bot/config/`, plus `export_pack.json` under `/var/lib/skyrim-pr-bot/checkout/.local/config/`). Use these target values:
 
 - `SR_BOT_NAME = "homelab-neon"`
+- `SR_REVIEW_BACKEND = "agy"` (required; `pr_bot_service.py` defaults to `"codex"` when unset)
 - `SR_PRS_AT_ONCE = "3"`
 - `SR_REVIEW_MODEL = "gemini-4-neon-high"`
 - `SR_REVIEW_CHUNK = "40"`
@@ -109,18 +113,22 @@ podman run --rm -it \
 Then check authentication, usage output, and a bounded non-interactive call:
 
 ```bash
-podman run --rm \
+podman run --rm -i \
+  --security-opt=no-new-privileges:true \
+  --cap-drop=ALL \
   -v /var/lib/skyrim-pr-bot:/var/lib/skyrim-pr-bot:rw \
+  -v /var/lib/skyrim-pr-bot/inputs:/var/lib/skyrim-pr-bot/inputs:ro \
+  -v /var/lib/skyrim-pr-bot/toolchains:/var/lib/skyrim-pr-bot/toolchains:ro \
   -e HOME=/var/lib/skyrim-pr-bot/home \
   localhost/skyrim-pr-bot:2026.12.25 \
-  bash -lc 'agy login --status && agy usage --json && agy --model gemini-4-neon-high --sandbox --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 60s'
+  bash -lc 'agy login --status && agy usage --json && printf "%s\n" "{\"event\":\"user\",\"message\":{\"content\":\"Reply with OK.\"}}" | agy --model gemini-4-neon-high --sandbox --disable-slash-commands --input-format stream-json --output-format stream-json --print-timeout 60s'
 ```
 
-**Status: unverified.** Headless `agy` authentication and token persistence inside a container without host D-Bus Secret Service are unverified. Do not enable the service until this gate succeeds across container restarts.
+**Status: unverified.** Headless `agy` authentication, token persistence inside a container without host D-Bus Secret Service, and `--cap-drop=ALL` compatibility with `agy` and Wine are unverified. Do not enable the service until Gates 1 and 2 succeed under the hardened container flags across restarts.
 
 ### Gate 2: Linux Wine Compile Smoke Test
 
-Inside the container with `/var/lib/skyrim-pr-bot` mounted, run the MSVC `cl` and `link` banner checks under Linux Wine and compile one translation unit with the staged toolchains. Confirm exit code `0` and expected object output before moving to Gate 3.
+Inside the container with `/var/lib/skyrim-pr-bot` mounted (including `:ro` `inputs` and `toolchains`, `--security-opt=no-new-privileges:true`, and `--cap-drop=ALL`), run the MSVC `cl` and `link` banner checks under Linux Wine and compile one translation unit with the staged toolchains. Confirm exit code `0` and expected object output before moving to Gate 3.
 
 ### Gate 3: Service Check and Disk Guard Check
 
@@ -128,13 +136,19 @@ Run the service preflight check and the disk guard dry run:
 
 ```bash
 podman run --rm \
+  --security-opt=no-new-privileges:true \
+  --cap-drop=ALL \
   -v /var/lib/skyrim-pr-bot:/var/lib/skyrim-pr-bot:rw \
-  -v /var/lib/skyrim-pr-bot/secrets/gh-token:/run/secrets/skyrim-pr-bot-gh-token:ro \
+  -v /var/lib/skyrim-pr-bot/inputs:/var/lib/skyrim-pr-bot/inputs:ro \
+  -v /var/lib/skyrim-pr-bot/toolchains:/var/lib/skyrim-pr-bot/toolchains:ro \
+  -v /etc/skyrim-pr-bot/gh-token:/run/secrets/skyrim-pr-bot-gh-token:ro \
   localhost/skyrim-pr-bot:2026.12.25 \
   python3.13 /var/lib/skyrim-pr-bot/bot-source/tools/pr_bot_service.py \
   --config /var/lib/skyrim-pr-bot/config/service.toml check
 
 podman run --rm \
+  --security-opt=no-new-privileges:true \
+  --cap-drop=ALL \
   -v /var/lib/skyrim-pr-bot:/var/lib/skyrim-pr-bot:rw \
   localhost/skyrim-pr-bot:2026.12.25 \
   python3.13 /usr/local/libexec/skyrim-pr-bot/low_disk_guard.py \
@@ -147,7 +161,7 @@ podman run --rm \
 
 Use this path when host drift blocks a NixOS switch:
 
-1. Place the GitHub token at `/var/lib/skyrim-pr-bot/secrets/gh-token` with mode `0600`.
+1. Create `/etc/skyrim-pr-bot` with mode `0700` (`root:root`) and place the GitHub token at `/etc/skyrim-pr-bot/gh-token` with mode `0600`.
 2. Copy `containers/skyrim-pr-bot/skyrim-pr-bot.container` to `/etc/containers/systemd/skyrim-pr-bot.container`.
 3. Run `systemctl daemon-reload` and `systemctl start skyrim-pr-bot.service`.
 

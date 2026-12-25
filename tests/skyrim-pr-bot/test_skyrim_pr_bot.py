@@ -264,7 +264,7 @@ pathlib.Path(os.environ["PY_LOG"]).write_text(json.dumps({{
         py_data = json.loads(self.py_log.read_text(encoding="utf-8"))
         self.assertEqual(py_data["args"][1], str(custom))
 
-    def test_fails_closed_on_empty_token_file(self) -> None:
+    def test_fails_closed_on_empty_or_directory_token_file(self) -> None:
         token_file = self.root / "empty-token"
         token_file.write_text("", encoding="utf-8")
         token_file.chmod(0o600)
@@ -276,7 +276,20 @@ pathlib.Path(os.environ["PY_LOG"]).write_text(json.dumps({{
             check=False,
         )
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("unreadable or empty", proc.stderr)
+        self.assertIn("unreadable, or empty", proc.stderr)
+        self.assertFalse(self.gh_log.exists())
+
+        token_dir = self.root / "token-dir"
+        token_dir.mkdir()
+        proc_dir = subprocess.run(
+            ["bash", str(ENTRYPOINT)],
+            env=self._base_env(token_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc_dir.returncode, 0)
+        self.assertIn("non-regular", proc_dir.stderr)
         self.assertFalse(self.gh_log.exists())
 
     def test_fails_closed_when_gh_login_fails(self) -> None:
@@ -392,12 +405,28 @@ class LowDiskGuardTests(unittest.TestCase):
         self.assertTrue(log.exists())
         self.assertEqual(prev.read_text(encoding="utf-8"), "previous")
 
-        # Over threshold: rotated atomically replacing service.log.1.
+        # Over threshold: copy-and-truncate keeps open O_APPEND descriptor on service.log.
         with log.open("wb") as fh:
+            fh.write(b"HEADER")
             fh.truncate(51 * MIB)
-        self.assertTrue(self.ldg.rotate_service_log(log, max_mb=50.0, dry_run=False))
-        self.assertFalse(log.exists())
-        self.assertEqual(prev.stat().st_size, 51 * MIB)
+        original_ino = log.stat().st_ino
+        with log.open("ab", buffering=0) as open_writer:
+            self.assertTrue(self.ldg.rotate_service_log(log, max_mb=50.0, dry_run=False))
+            self.assertTrue(log.exists())
+            self.assertEqual(log.stat().st_ino, original_ino)
+            self.assertEqual(log.stat().st_size, 0)
+            self.assertEqual(prev.stat().st_size, 51 * MIB)
+            self.assertEqual(prev.read_bytes()[:6], b"HEADER")
+            open_writer.write(b"after-rotation\n")
+        self.assertEqual(log.read_bytes(), b"after-rotation\n")
+
+    def test_rejects_nan_or_infinite_numeric_arguments(self) -> None:
+        self.assertEqual(self.ldg.main([str(self.state_root), "nan"]), 1)
+        self.assertEqual(self.ldg.main([str(self.state_root), "inf"]), 1)
+        self.assertEqual(self.ldg.main([str(self.state_root), "150", "--log-max-mb", "nan"]), 1)
+        self.assertEqual(
+            self.ldg.main([str(self.state_root), "150", "--worktree-max-age-hours", "inf"]), 1
+        )
 
     def test_disk_space_check_pass_fail_and_secondary_root(self) -> None:
         sec = self.state_root / "secondary"
@@ -471,16 +500,28 @@ class LowDiskGuardTests(unittest.TestCase):
         _add_worktree(self.checkout, ms_stale, "ms-pr10")
         (ms_stale / ".local" / "tasks").mkdir(parents=True)
         (ms_stale / ".local" / "sources").symlink_to(shared_sources)
+        _set_mtime(ms_stale / "README.md", old_ms)
+        _set_mtime(ms_stale / ".git", old_ms)
         _set_mtime(ms_stale, old_ms)
+
+        ms_fix_stale = self.bot_dir / "merge-scratch" / "fix13"
+        _add_worktree(self.checkout, ms_fix_stale, "ms-fix13")
+        _set_mtime(ms_fix_stale / "README.md", old_ms)
+        _set_mtime(ms_fix_stale / ".git", old_ms)
+        _set_mtime(ms_fix_stale, old_ms)
 
         sess_answered = self.bot_dir / "session" / "pr11-0123456789ab"
         _add_worktree(self.checkout, sess_answered, "sess-pr11")
+        _set_mtime(sess_answered / "README.md", old_wt)
+        _set_mtime(sess_answered / ".git", old_wt)
         _set_mtime(sess_answered, old_wt)
         (self.bot_dir / "session" / "pr11-0123456789ab-r1.prompt.txt").write_text("q", encoding="utf-8")
         (self.bot_dir / "session" / "pr11-0123456789ab-r1.answer.json").write_text("{}", encoding="utf-8")
 
         fix_stale = self.bot_dir / "fix" / "pr12-abcdef012345"
         _add_worktree(self.checkout, fix_stale, "fix-pr12")
+        _set_mtime(fix_stale / "README.md", old_wt)
+        _set_mtime(fix_stale / ".git", old_wt)
         _set_mtime(fix_stale, old_wt)
 
         # Candidates that MUST be kept.
@@ -494,11 +535,15 @@ class LowDiskGuardTests(unittest.TestCase):
 
         sess_unanswered = self.bot_dir / "session" / "pr22-222222222222"
         _add_worktree(self.checkout, sess_unanswered, "sess-pr22")
+        _set_mtime(sess_unanswered / "README.md", old_wt)
+        _set_mtime(sess_unanswered / ".git", old_wt)
         _set_mtime(sess_unanswered, old_wt)
         (self.bot_dir / "session" / "pr22-222222222222-r1.prompt.txt").write_text("q", encoding="utf-8")
 
         fix_locked = self.bot_dir / "fix" / "pr23-333333333333"
         _add_worktree(self.checkout, fix_locked, "fix-pr23")
+        _set_mtime(fix_locked / "README.md", old_wt)
+        _set_mtime(fix_locked / ".git", old_wt)
         _set_mtime(fix_locked, old_wt)
 
         fix_unexpected_local = self.bot_dir / "fix" / "pr24-444444444444"
@@ -506,12 +551,31 @@ class LowDiskGuardTests(unittest.TestCase):
         (fix_unexpected_local / ".local").mkdir(parents=True)
         (fix_unexpected_local / ".local" / "sources").symlink_to(shared_sources)
         (fix_unexpected_local / ".local" / "unexpected-dir").mkdir(parents=True)
+        _set_mtime(fix_unexpected_local / "README.md", old_wt)
+        _set_mtime(fix_unexpected_local / ".git", old_wt)
         _set_mtime(fix_unexpected_local, old_wt)
 
         fix_symlink_lock = self.bot_dir / "fix" / "pr25-555555555555"
         _add_worktree(self.checkout, fix_symlink_lock, "fix-pr25")
+        _set_mtime(fix_symlink_lock / "README.md", old_wt)
+        _set_mtime(fix_symlink_lock / ".git", old_wt)
         _set_mtime(fix_symlink_lock, old_wt)
         (self.bot_dir / "locks" / "pr25.lock").symlink_to(shared_file)
+
+        # Old root mtime, but uncommitted edit inside a nested file: MUST be kept.
+        fix_dirty = self.bot_dir / "fix" / "pr26-666666666666"
+        _add_worktree(self.checkout, fix_dirty, "fix-pr26")
+        (fix_dirty / "README.md").write_text("operator edit\n", encoding="utf-8")
+        _set_mtime(fix_dirty / "README.md", old_wt)
+        _set_mtime(fix_dirty / ".git", old_wt)
+        _set_mtime(fix_dirty, old_wt)
+
+        # Old root mtime, but recent nested file mtime: MUST be kept.
+        fix_recent_nested = self.bot_dir / "fix" / "pr27-777777777777"
+        _add_worktree(self.checkout, fix_recent_nested, "fix-pr27")
+        _set_mtime(fix_recent_nested / "README.md", fresh_wt)
+        _set_mtime(fix_recent_nested / ".git", old_wt)
+        _set_mtime(fix_recent_nested, old_wt)
 
         # Hold PR 23 lock in a child process.
         pr23_proc = _hold_flock(self.bot_dir / "locks" / "pr23.lock")
@@ -526,8 +590,9 @@ class LowDiskGuardTests(unittest.TestCase):
         finally:
             _release_flock(pr23_proc)
 
-        self.assertEqual(removed, 3)
+        self.assertEqual(removed, 4)
         self.assertFalse(ms_stale.exists())
+        self.assertFalse(ms_fix_stale.exists())
         self.assertFalse(sess_answered.exists())
         self.assertFalse(fix_stale.exists())
 
@@ -537,6 +602,8 @@ class LowDiskGuardTests(unittest.TestCase):
         self.assertTrue(fix_locked.exists())
         self.assertTrue(fix_unexpected_local.exists())
         self.assertTrue(fix_symlink_lock.exists())
+        self.assertTrue(fix_dirty.exists())
+        self.assertTrue(fix_recent_nested.exists())
         # Symlink inside refused worktree remains intact.
         self.assertTrue((fix_unexpected_local / ".local" / "sources").is_symlink())
         # Shared checkout target was never touched.
@@ -557,15 +624,21 @@ class LowDiskGuardTests(unittest.TestCase):
             text=True,
         ).stdout
         self.assertNotIn("pr10", wt_list)
+        self.assertNotIn("fix13", wt_list)
         self.assertNotIn("pr11", wt_list)
         self.assertNotIn("pr12", wt_list)
         self.assertIn("pr23", wt_list)
+        self.assertIn("pr26", wt_list)
+        self.assertIn("pr27", wt_list)
 
     def test_poll_lock_skips_all_worktree_pruning(self) -> None:
         now = time.time()
+        old_ms = now - 5 * 3600
         ms_stale = self.bot_dir / "merge-scratch" / "pr99"
         _add_worktree(self.checkout, ms_stale, "ms-pr99")
-        _set_mtime(ms_stale, now - 5 * 3600)
+        _set_mtime(ms_stale / "README.md", old_ms)
+        _set_mtime(ms_stale / ".git", old_ms)
+        _set_mtime(ms_stale, old_ms)
 
         poll_proc = _hold_flock(self.bot_dir / "poll.lock")
         try:
@@ -584,9 +657,12 @@ class LowDiskGuardTests(unittest.TestCase):
 
     def test_dry_run_makes_no_changes(self) -> None:
         now = time.time()
+        old_ms = now - 5 * 3600
         ms_stale = self.bot_dir / "merge-scratch" / "pr55"
         _add_worktree(self.checkout, ms_stale, "ms-pr55")
-        _set_mtime(ms_stale, now - 5 * 3600)
+        _set_mtime(ms_stale / "README.md", old_ms)
+        _set_mtime(ms_stale / ".git", old_ms)
+        _set_mtime(ms_stale, old_ms)
         log = self.bot_dir / "service.log"
         with log.open("wb") as fh:
             fh.truncate(51 * MIB)
@@ -596,13 +672,22 @@ class LowDiskGuardTests(unittest.TestCase):
         old_file.write_text("old", encoding="utf-8")
         _set_mtime(old_file, now - 10 * 86400)
 
-        with mock.patch.object(
-            self.ldg.shutil,
-            "disk_usage",
-            return_value=FakeUsage(500 * GIB, 100 * GIB, 400 * GIB),
+        import io
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(sys, "stderr", stderr_buf),
+            mock.patch.object(
+                self.ldg.shutil,
+                "disk_usage",
+                return_value=FakeUsage(500 * GIB, 100 * GIB, 400 * GIB),
+            ),
         ):
             rc = self.ldg.main([str(self.state_root), "150", "--dry-run"])
         self.assertEqual(rc, 0)
+        stderr_text = stderr_buf.getvalue()
+        self.assertIn("would remove stale gh-reads file", stderr_text)
+        self.assertIn("would rotate", stderr_text)
+        self.assertIn("would remove stale worktree", stderr_text)
         self.assertTrue(ms_stale.exists())
         self.assertTrue(log.exists())
         self.assertTrue(old_file.exists())
@@ -667,7 +752,25 @@ class StaticContractTests(unittest.TestCase):
 
         self.assertIn('"--memory=16g"', nix_text)
         self.assertIn('"--cpus=6"', nix_text)
-        self.assertIn("PodmanArgs=--memory=16g --cpus=6", quadlet_text)
+        self.assertIn('"--stop-timeout=30"', nix_text)
+        self.assertIn('"--security-opt=no-new-privileges:true"', nix_text)
+        self.assertIn('"--cap-drop=ALL"', nix_text)
+        self.assertIn(
+            "PodmanArgs=--memory=16g --cpus=6 --stop-timeout=30 --security-opt=no-new-privileges:true --cap-drop=ALL",
+            quadlet_text,
+        )
+
+        # Read-only sub-mounts for inputs and toolchains; Quadlet secret outside state dir.
+        self.assertIn('"${cfg.stateDir}/inputs:/var/lib/skyrim-pr-bot/inputs:ro"', nix_text)
+        self.assertIn('"${cfg.stateDir}/toolchains:/var/lib/skyrim-pr-bot/toolchains:ro"', nix_text)
+        self.assertNotIn("${cfg.stateDir}/secrets", nix_text)
+        self.assertIn("Volume=/var/lib/skyrim-pr-bot/inputs:/var/lib/skyrim-pr-bot/inputs:ro", quadlet_text)
+        self.assertIn("Volume=/var/lib/skyrim-pr-bot/toolchains:/var/lib/skyrim-pr-bot/toolchains:ro", quadlet_text)
+        self.assertIn("Volume=/etc/skyrim-pr-bot/gh-token:/run/secrets/skyrim-pr-bot-gh-token:ro", quadlet_text)
+        self.assertNotIn("/var/lib/skyrim-pr-bot/secrets", quadlet_text)
+
+        self.assertIn('SR_REVIEW_BACKEND = "agy";', nix_text)
+        self.assertIn("Environment=SR_REVIEW_BACKEND=agy", quadlet_text)
 
         self.assertIn('Restart = lib.mkForce "always";', nix_text)
         self.assertIn('RestartSec = lib.mkForce "30s";', nix_text)
@@ -682,6 +785,9 @@ class StaticContractTests(unittest.TestCase):
         self.assertIn("unverified", text.lower())
         self.assertIn("localhost/skyrim-pr-bot:2026.12.25", text)
         self.assertIn("/var/lib/skyrim-pr-bot/ghidra-project", text)
+        self.assertIn('SR_REVIEW_BACKEND = "agy"', text)
+        self.assertIn("/etc/skyrim-pr-bot/gh-token", text)
+        self.assertNotIn("/var/lib/skyrim-pr-bot/secrets", text)
 
 
 if __name__ == "__main__":

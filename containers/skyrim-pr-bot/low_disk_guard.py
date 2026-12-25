@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import errno
 import fcntl
+import math
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Iterable, Optional
 
@@ -22,8 +24,9 @@ DEFAULT_WORKTREE_MAX_AGE_HOURS = 24.0
 DEFAULT_MERGE_SCRATCH_MAX_AGE_HOURS = 1.0
 DEFAULT_GH_READS_MAX_AGE_DAYS = 7.0
 DEFAULT_LOG_MAX_MB = 50.0
+GIT_TIMEOUT_SECONDS = 60
 
-MERGE_SCRATCH_RE = re.compile(r"^pr(\d+)$")
+MERGE_SCRATCH_RE = re.compile(r"^(?:pr|fix)(\d+)$")
 HEX_WORKTREE_RE = re.compile(r"^pr(\d+)-([0-9a-f]{12})$", re.IGNORECASE)
 GIB = 1024 ** 3
 MIB = 1024 ** 2
@@ -39,9 +42,10 @@ def _error(message: str) -> None:
 
 def _try_flock(path: Path, create: bool) -> Optional[int]:
     """Attempt a non-blocking exclusive flock; return fd or None if busy."""
-    flags = os.O_RDONLY
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | nofollow
     if create:
-        flags = os.O_RDWR | os.O_CREAT
+        flags = os.O_RDWR | os.O_CREAT | nofollow
     try:
         fd = os.open(str(path), flags, 0o600)
     except FileNotFoundError:
@@ -103,7 +107,13 @@ def prune_gh_reads(gh_reads_dir: Path, max_age_days: float, now: float, dry_run:
 
 
 def rotate_service_log(log_path: Path, max_mb: float, dry_run: bool) -> bool:
-    """Atomically rotate service.log to service.log.1 when over max_mb MiB."""
+    """Copy-and-truncate service.log to service.log.1 when over max_mb MiB.
+
+    pr_bot_service.py opens service.log in append mode (O_APPEND) and dup2s it
+    onto stdout/stderr before invoking low_disk_hook. Copying to a sibling temp
+    file, atomically replacing service.log.1, and truncating service.log in
+    place keeps the active inode attached to service.log.
+    """
     try:
         st = os.lstat(log_path)
     except FileNotFoundError:
@@ -127,10 +137,29 @@ def rotate_service_log(log_path: Path, max_mb: float, dry_run: bool) -> bool:
         )
         return True
 
+    tmp_path: Optional[Path] = None
     try:
-        os.replace(log_path, rotated)
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix=f".{log_path.name}.",
+            suffix=".tmp",
+            dir=log_path.parent,
+            delete=False,
+        ) as dst:
+            tmp_path = Path(dst.name)
+            os.chmod(tmp_path, 0o600)
+            with log_path.open("rb") as src:
+                shutil.copyfileobj(src, dst)
+        os.replace(tmp_path, rotated)
+        tmp_path = None
+        os.truncate(log_path, 0)
     except OSError as exc:
         _warn(f"cannot rotate {log_path} to {rotated}: {exc}")
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         return False
     return True
 
@@ -198,6 +227,47 @@ def _inspect_local_dir(candidate: Path) -> Optional[list[Path]]:
     return symlinks_to_unlink
 
 
+def _latest_mtime(candidate: Path, fallback: float) -> float:
+    """Return the newest mtime across non-symlink entries in candidate."""
+    newest = fallback
+    for root, dirs, files in os.walk(candidate, followlinks=False):
+        root_path = Path(root)
+        # Never recurse into symlinked directories or .local shared links.
+        dirs[:] = [
+            d
+            for d in dirs
+            if d != ".local" and not (root_path / d).is_symlink()
+        ]
+        for name in (*dirs, *files):
+            entry_path = root_path / name
+            try:
+                st = os.lstat(entry_path)
+            except OSError:
+                continue
+            if not stat.S_ISLNK(st.st_mode) and st.st_mtime > newest:
+                newest = st.st_mtime
+    return newest
+
+
+def _has_uncommitted_changes(candidate: Path) -> bool:
+    """Return True if candidate has uncommitted git edits (fails safe on error)."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(candidate), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        _warn(f"cannot check git status for {candidate}: {exc}")
+        return True
+    if result.returncode != 0:
+        _warn(f"git status failed for {candidate}: {result.stderr.strip()}")
+        return True
+    return bool(result.stdout.strip())
+
+
 def _remove_worktree(checkout: Path, candidate: Path, dry_run: bool) -> bool:
     """Safely remove a single stale worktree candidate."""
     symlinks = _inspect_local_dir(candidate)
@@ -218,16 +288,20 @@ def _remove_worktree(checkout: Path, candidate: Path, dry_run: bool) -> bool:
             return False
 
     if (checkout / ".git").exists():
-        result = subprocess.run(
-            ["git", "-C", str(checkout), "worktree", "remove", "--force", str(candidate)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode != 0 and candidate.exists():
-            stderr = result.stderr.strip()
-            if stderr:
-                _warn(f"git worktree remove failed for {candidate}: {stderr}")
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(checkout), "worktree", "remove", "--force", str(candidate)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=GIT_TIMEOUT_SECONDS,
+            )
+            if result.returncode != 0 and candidate.exists():
+                stderr = result.stderr.strip()
+                if stderr:
+                    _warn(f"git worktree remove failed for {candidate}: {stderr}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            _warn(f"git worktree remove failed for {candidate}: {exc}")
 
     if candidate.is_symlink():
         try:
@@ -252,6 +326,7 @@ def _prune_category(
     max_age_seconds: float,
     now: float,
     check_prompts: bool,
+    skip_dirty: bool,
     dry_run: bool,
 ) -> int:
     if not category_dir.is_dir() or category_dir.is_symlink():
@@ -276,7 +351,7 @@ def _prune_category(
             continue
         if not stat.S_ISDIR(st.st_mode):
             continue
-        if st.st_mtime >= cutoff:
+        if _latest_mtime(candidate, st.st_mtime) >= cutoff:
             continue
 
         pr_num = match.group(1)
@@ -292,6 +367,8 @@ def _prune_category(
 
         try:
             if check_prompts and _has_unanswered_prompt(category_dir, entry.name):
+                continue
+            if skip_dirty and _has_uncommitted_changes(candidate):
                 continue
             if _remove_worktree(checkout, candidate, dry_run=dry_run):
                 removed += 1
@@ -339,6 +416,7 @@ def prune_stale_worktrees(
             max_age_seconds=merge_scratch_max_age_hours * 3600.0,
             now=now,
             check_prompts=False,
+            skip_dirty=False,
             dry_run=dry_run,
         )
         removed += _prune_category(
@@ -349,6 +427,7 @@ def prune_stale_worktrees(
             max_age_seconds=worktree_max_age_hours * 3600.0,
             now=now,
             check_prompts=True,
+            skip_dirty=False,
             dry_run=dry_run,
         )
         removed += _prune_category(
@@ -359,18 +438,23 @@ def prune_stale_worktrees(
             max_age_seconds=worktree_max_age_hours * 3600.0,
             now=now,
             check_prompts=False,
+            skip_dirty=True,
             dry_run=dry_run,
         )
 
         if not dry_run and (checkout / ".git").exists():
-            result = subprocess.run(
-                ["git", "-C", str(checkout), "worktree", "prune"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if result.returncode != 0 and result.stderr.strip():
-                _warn(f"git worktree prune failed: {result.stderr.strip()}")
+            try:
+                result = subprocess.run(
+                    ["git", "-C", str(checkout), "worktree", "prune"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=GIT_TIMEOUT_SECONDS,
+                )
+                if result.returncode != 0 and result.stderr.strip():
+                    _warn(f"git worktree prune failed: {result.stderr.strip()}")
+            except (OSError, subprocess.SubprocessError) as exc:
+                _warn(f"git worktree prune failed: {exc}")
     finally:
         _close_fd(poll_fd)
 
@@ -470,12 +554,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.reserve_gib < 0:
-        _error("reserve_gib must be non-negative")
+    if not math.isfinite(args.reserve_gib) or args.reserve_gib < 0:
+        _error("reserve_gib must be a finite non-negative number")
         return 1
-    if args.log_max_mb <= 0:
-        _error("--log-max-mb must be positive")
+    if not math.isfinite(args.log_max_mb) or args.log_max_mb <= 0:
+        _error("--log-max-mb must be a finite positive number")
         return 1
+    for flag_name, value in (
+        ("--worktree-max-age-hours", args.worktree_max_age_hours),
+        ("--merge-scratch-max-age-hours", args.merge_scratch_max_age_hours),
+        ("--gh-reads-max-age-days", args.gh_reads_max_age_days),
+    ):
+        if not math.isfinite(value) or value < 0:
+            _error(f"{flag_name} must be a finite non-negative number")
+            return 1
 
     state_root = Path(args.state_root)
     bot_dir = state_root / "checkout" / ".local" / "pr-bot"
