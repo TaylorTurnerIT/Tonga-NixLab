@@ -71,13 +71,13 @@ Transfer approximately 6.2 GiB of private inputs from `<local-handoff-dir>` over
 5. Three pinned MSVC toolchains (`<local-handoff-dir>/toolchains/` -> `/var/lib/skyrim-pr-bot/toolchains/`). Verify them against `tools/verifier/pinned.sha256` and `tools/verifier/pinned/*.sha256` in the repository checkout.
 6. Optional `.local/sources/` seed directory into `/var/lib/skyrim-pr-bot/checkout/.local/sources/`.
 
-After `rsync`ing the MacBook Ghidra project to `/var/lib/skyrim-pr-bot/ghidra-project/`, update `<STATE NAME="OWNER" TYPE="string" VALUE="..." />` in `/var/lib/skyrim-pr-bot/ghidra-project/Skyrim.rep/project.prp` to `VALUE="root"` and keep mode `0640`. Otherwise, `analyzeHeadless` fails with `ghidra.util.NotOwnerException` because the container runs as `root`.
-
 Verify checksums on `homelab` against the private manifest delivered outside this repository:
 
 ```bash
 sha256sum -c <private-input-manifest.sha256>
 ```
+
+After checksum verification passes, update `<STATE NAME="OWNER" TYPE="string" VALUE="..." />` in `/var/lib/skyrim-pr-bot/ghidra-project/Skyrim.rep/project.prp` to `VALUE="root"` and keep mode `0640`. Otherwise, `analyzeHeadless` fails with `ghidra.util.NotOwnerException` because the container runs as `root`.
 
 > **WARNING:** Never copy `.local/pr-bot/bot-status.json` from a MacBook or another host. Start `homelab` with fresh PR bot state so active locks, revisions, and status records stay isolated.
 
