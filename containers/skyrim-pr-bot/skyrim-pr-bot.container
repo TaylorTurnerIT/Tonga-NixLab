@@ -1,0 +1,30 @@
+[Unit]
+Description=Skyrim Research PR Bot
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=skyrim-pr-bot
+Image=localhost/skyrim-pr-bot:2026.12.25
+PodmanArgs=--memory=16g --cpus=6 --stop-timeout=30 --security-opt=no-new-privileges:true --cap-drop=ALL
+Volume=/var/lib/skyrim-pr-bot:/var/lib/skyrim-pr-bot:rw
+Volume=/var/lib/skyrim-pr-bot/inputs:/var/lib/skyrim-pr-bot/inputs:ro
+Volume=/var/lib/skyrim-pr-bot/toolchains:/var/lib/skyrim-pr-bot/toolchains:ro
+# Keep the Quadlet token file outside /var/lib/skyrim-pr-bot (mode 0600, root:root).
+# If SOPS-managed on NixOS, mount /run/secrets/skyrim_pr_bot_gh_token instead.
+Volume=/etc/skyrim-pr-bot/gh-token:/run/secrets/skyrim-pr-bot-gh-token:ro
+Environment=HOME=/var/lib/skyrim-pr-bot/home
+Environment=GH_CONFIG_DIR=/var/lib/skyrim-pr-bot/gh-config
+Environment=SKYRIM_PR_BOT_STATE_ROOT=/var/lib/skyrim-pr-bot
+Environment=SKYRIM_PR_BOT_CONFIG=/var/lib/skyrim-pr-bot/config/service.toml
+Environment=SKYRIM_PR_BOT_GH_TOKEN_FILE=/run/secrets/skyrim-pr-bot-gh-token
+Environment=SR_REVIEW_BACKEND=agy
+Environment=WINEDEBUG=-all
+Environment=WINEDLLOVERRIDES=mscoree,mshtml=
+
+[Service]
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target default.target
