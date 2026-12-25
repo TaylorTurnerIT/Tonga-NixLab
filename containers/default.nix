@@ -26,6 +26,7 @@
     ./omnigent.nix
     ./vane.nix
     ./litellm.nix
+    ./skyrim-pr-bot.nix
   ];
 
   # Global Podman Configuration

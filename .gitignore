@@ -33,6 +33,16 @@
 !containers/foundryvtt/*.nix
 !containers/pterodactyl/
 !containers/pterodactyl/*.nix
+!containers/skyrim-pr-bot/
+!containers/skyrim-pr-bot/Containerfile
+!containers/skyrim-pr-bot/entrypoint.sh
+!containers/skyrim-pr-bot/low_disk_guard.py
+!containers/skyrim-pr-bot/skyrim-pr-bot.container
+
+# Offline tests
+!tests/
+!tests/skyrim-pr-bot/
+!tests/skyrim-pr-bot/*.py
 
 # Allow ALL in the network folder
 !network/

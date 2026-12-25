@@ -1,0 +1,116 @@
+FROM --platform=linux/amd64 docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+
+ARG PYTHON_VERSION="3.13.18"
+ARG PYTHON_BUILD_TAG="20261215"
+ARG PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz"
+ARG PYTHON_SHA256="f047c0214cc4e037b2189b0d48be9e499bb51d8342fe981d4584b2e1414f9740"
+
+ARG GH_VERSION="2.108.0"
+ARG GH_URL="https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz"
+ARG GH_SHA256="09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e"
+
+ARG TEMURIN_VERSION="jdk-25.0.5.1+2"
+ARG TEMURIN_URL="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
+ARG TEMURIN_SHA256="760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
+
+ARG GHIDRA_VERSION="12.2"
+ARG GHIDRA_RELEASE="PUBLIC_20261016"
+ARG GHIDRA_URL="https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip"
+ARG GHIDRA_SHA256="2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67"
+
+ARG AGY_VERSION="1.6.4"
+ARG AGY_URL="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz"
+ARG AGY_SHA512="ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272"
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    JAVA_HOME=/opt/java/temurin-25 \
+    GHIDRA_INSTALL_DIR=/opt/ghidra \
+    WINEDEBUG=-all \
+    WINEDLLOVERRIDES=mscoree,mshtml= \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/usr/local/bin:/opt/python-3.13/bin:/opt/java/temurin-25/bin:/usr/bin:/bin"
+
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        llvm \
+        msitools \
+        tar \
+        unzip \
+        winbind \
+        wine \
+        wine64 \
+        xz-utils; \
+    rm -rf /var/lib/apt/lists/*; \
+    if ! command -v wine >/dev/null 2>&1 && ! command -v wine64 >/dev/null 2>&1; then \
+        if [ -x /usr/lib/wine/wine64 ]; then \
+            ln -sf /usr/lib/wine/wine64 /usr/local/bin/wine64; \
+        else \
+            echo "wine or wine64 not found after apt install" >&2; \
+            exit 1; \
+        fi; \
+    fi; \
+    command -v llvm-undname >/dev/null; \
+    command -v llvm-objdump >/dev/null; \
+    (command -v wine >/dev/null || command -v wine64 >/dev/null)
+
+# 1. Python 3.13 (python-build-standalone)
+RUN set -eu; \
+    tmp_dir="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp_dir"' EXIT; \
+    curl -fsSL -o "${tmp_dir}/python.tar.gz" "${PYTHON_URL}"; \
+    echo "${PYTHON_SHA256}  ${tmp_dir}/python.tar.gz" | sha256sum -c -; \
+    mkdir -p /opt/python-3.13; \
+    tar -xzf "${tmp_dir}/python.tar.gz" --strip-components=1 -C /opt/python-3.13; \
+    ln -sf /opt/python-3.13/bin/python3.13 /usr/bin/python3.13; \
+    ln -sf /opt/python-3.13/bin/python3.13 /usr/local/bin/python3.13; \
+    /usr/bin/python3.13 -c "import sys; assert sys.version_info >= (3, 13)"
+
+# 2. GitHub CLI (gh)
+RUN set -eu; \
+    tmp_dir="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp_dir"' EXIT; \
+    curl -fsSL -o "${tmp_dir}/gh.tar.gz" "${GH_URL}"; \
+    echo "${GH_SHA256}  ${tmp_dir}/gh.tar.gz" | sha256sum -c -; \
+    tar -xzf "${tmp_dir}/gh.tar.gz" -C "${tmp_dir}" "gh_${GH_VERSION}_linux_amd64/bin/gh"; \
+    install -m 0755 "${tmp_dir}/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh; \
+    /usr/local/bin/gh --version
+
+# 3. Eclipse Temurin OpenJDK 25
+RUN set -eu; \
+    tmp_dir="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp_dir"' EXIT; \
+    curl -fsSL -o "${tmp_dir}/temurin.tar.gz" "${TEMURIN_URL}"; \
+    echo "${TEMURIN_SHA256}  ${tmp_dir}/temurin.tar.gz" | sha256sum -c -; \
+    mkdir -p /opt/java/temurin-25; \
+    tar -xzf "${tmp_dir}/temurin.tar.gz" --strip-components=1 -C /opt/java/temurin-25; \
+    /opt/java/temurin-25/bin/java -version
+
+# 4. Ghidra
+RUN set -eu; \
+    tmp_dir="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp_dir"' EXIT; \
+    curl -fsSL -o "${tmp_dir}/ghidra.zip" "${GHIDRA_URL}"; \
+    echo "${GHIDRA_SHA256}  ${tmp_dir}/ghidra.zip" | sha256sum -c -; \
+    unzip -q "${tmp_dir}/ghidra.zip" -d "${tmp_dir}"; \
+    mv "${tmp_dir}/ghidra_${GHIDRA_VERSION}_PUBLIC" /opt/ghidra; \
+    test -x /opt/ghidra/support/analyzeHeadless
+
+# 5. Standalone Linux x86_64 agy CLI (archive binary is named "antigravity")
+RUN set -eu; \
+    tmp_dir="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp_dir"' EXIT; \
+    curl -fsSL -o "${tmp_dir}/agy.tar.gz" "${AGY_URL}"; \
+    echo "${AGY_SHA512}  ${tmp_dir}/agy.tar.gz" | sha512sum -c -; \
+    tar -xzf "${tmp_dir}/agy.tar.gz" -C "${tmp_dir}"; \
+    install -m 0755 "${tmp_dir}/antigravity" /usr/local/bin/agy; \
+    test -x /usr/local/bin/agy
+
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/skyrim-pr-bot-entrypoint.sh
+COPY --chmod=0755 low_disk_guard.py /usr/local/libexec/skyrim-pr-bot/low_disk_guard.py
+
+WORKDIR /var/lib/skyrim-pr-bot
+ENTRYPOINT ["/usr/local/bin/skyrim-pr-bot-entrypoint.sh"]
