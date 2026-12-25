@@ -16,9 +16,10 @@
     ];
   };
 
-  # Define the secret for the login password
+  # Define the secret for the login password (UID/GID 5050 is used by pgAdmin)
   sops.secrets.pgadmin_password = {
-    owner = "root"; # Podman runs as root
+    uid = 5050;
+    gid = 5050;
   };
 
   # Ensure the data directory exists with correct permissions (UID 5050 is used by pgAdmin)
